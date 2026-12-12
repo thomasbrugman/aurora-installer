@@ -460,7 +460,9 @@ print(r["node"], r["size"] * t["sectorsize"])' "$roles")
   grep -q 'already added' "$logs/claim.txt" || result="FAIL second claim not idempotent"
   grep -q 'Nothing to move' "$logs/claim.txt" || result="FAIL move after the claim"
   grep -q 'no errors found' "$logs/claim.txt" || result="FAIL scrub"
-  grep -q 'Moved the encrypted root' "$logs/claim.txt" || result="FAIL the root was not moved"
+  # Killed right after the table write, the move is done but not yet reported.
+  [[ $stop == table-root ]] || grep -q 'Moved the encrypted root' "$logs/claim.txt" ||
+    result="FAIL the root was not moved"
   ! grep -q 'Aurora (from macOS)' "$logs/claim.txt" || result="FAIL a second partition appeared"
   if [[ $mode == crypt-big ]]; then
     grep -q 'Makes the root file system smaller' "$logs/claim.txt" || result="FAIL no shrink"

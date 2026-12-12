@@ -8,8 +8,12 @@ permissions:
 jobs:
   unit:
     runs-on: ubuntu-24.04
+    # Ubuntu 24.04's sfdisk has no --sector-size, which the RawGpt tests use.
+    container: archlinux:latest
     steps:
+      - run: pacman -Sy --noconfirm python util-linux git
       - uses: actions/checkout@v4
+      - run: sfdisk --version
       - run: python3 -I -m unittest discover -s tests -p 'test_whole_disk.py' -v
   image:
     runs-on: ubuntu-24.04

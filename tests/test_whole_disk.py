@@ -513,7 +513,13 @@ class V2Planner(unittest.TestCase):
         plan, v2, states = self.walk()
         self.assertTrue(wd.move_gate(self.gpt(states[0][0]), self.chosen))
         self.assertTrue(wd.move_gate(self.gpt(states[1][0]), self.chosen))
-        self.assertFalse(wd.move_gate(self.gpt(states[2][0]), self.chosen))
+        # All three moved, the space now before the root: an encrypted root
+        # is moved by `move` as well.
+        self.assertTrue(wd.move_gate(self.gpt(states[2][0]), self.chosen))
+        moved = dict(states[2][0])
+        moved["root"] = (states[2][0]["boot"][0] + states[2][0]["boot"][1],
+                         sum(states[2][0]["root"]) - sum(states[2][0]["boot"]))
+        self.assertFalse(wd.move_gate(self.gpt(moved), self.chosen))
         with_macos = dict(self.rows, macos=(513, 6144))
         self.assertFalse(wd.move_gate(self.gpt(with_macos), self.chosen))
 

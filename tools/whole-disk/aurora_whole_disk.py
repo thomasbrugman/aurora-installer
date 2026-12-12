@@ -1602,13 +1602,14 @@ def stale_parts(disk, gpt, uuids):
 
 def move_gate(gpt, chosen):
     """True when a free extent of at least 1 GiB ends at a partition up to
-    the one after the ESP: only then can a move be due, and only then is the
+    the second after the ESP (the root, once /boot is moved: an encrypted
+    root moves here too): only then can a move be due, and only then is the
     ESP mounted to look for Recovery's record."""
     parts = gpt["parts"]
     i = next((i for i, p in enumerate(parts) if p["uuid"] == chosen["esp"]), None)
     if i is None:
         return False
-    ends = {p["start"] for p in parts[:i + 2]}
+    ends = {p["start"] for p in parts[:i + 3]}
     return any(s + n in ends and n >= MIN_CLAIM for s, n in free_extents(gpt))
 
 

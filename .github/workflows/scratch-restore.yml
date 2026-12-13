@@ -1,0 +1,32 @@
+# Scratch only (fork): runs the aurora-restore tests on a Linux runner. Not part of any PR.
+name: scratch-restore
+on:
+  push:
+    branches: [devin/ci-scratch-restore]
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    steps:
+      - run: pacman -Sy --noconfirm python util-linux git
+      - uses: actions/checkout@v4
+      - run: python3 -I -m unittest discover -s tests -p 'test_restore.py' -v
+      - run: python3 -I -m unittest discover -s tests -p 'test_whole_disk.py'
+  image:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [plain, crypt]
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -y -q btrfs-progs cryptsetup-bin dosfstools e2fsprogs util-linux
+      - name: image test
+        run: |
+          sudo modprobe dm-crypt || true
+          sudo mkdir -p /mnt/rs && sudo tools/restore/image-test.sh /mnt/rs /mnt/rs/logs 27.2.1 '${{ matrix.mode }}'
+      - if: always()
+        run: |
+          sudo find /mnt/rs/logs -type f -name '*.txt' -size -400k -print0 | sudo xargs -0 -I{} sh -c 'echo "::group::{}"; cat "{}"; echo "::endgroup::"'

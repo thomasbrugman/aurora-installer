@@ -824,6 +824,86 @@ class RawGpt(unittest.TestCase):
                          live["last"])
 
 
+class ProgressReports(unittest.TestCase):
+    """The optional progress command (AURORA_WHOLE_DISK_PROGRESS)."""
+
+    class Child:
+        def __init__(self, running):
+            self.running = running
+
+        def poll(self):
+            return None if self.running else 0
+
+    def reporter(self, command="show --now", running=False):
+        self.now, self.calls = 0.0, []
+
+        def start(argv, **kw):
+            self.calls.append(argv)
+            self.assertTrue(kw["start_new_session"])
+            return self.Child(running)
+
+        old = os.environ.get(wd.PROGRESS_ENV)
+        if command is None:
+            os.environ.pop(wd.PROGRESS_ENV, None)
+        else:
+            os.environ[wd.PROGRESS_ENV] = command
+        self.addCleanup(lambda: os.environ.pop(wd.PROGRESS_ENV, None) if old is None
+                        else os.environ.__setitem__(wd.PROGRESS_ENV, old))
+        return wd.Progress(clock=lambda: self.now, start=start)
+
+    def test_nothing_is_started_without_the_variable(self):
+        p = self.reporter(command=None)
+        p.measure(100, "Moving")
+        p.add(50)
+        p.say(100, "Restarting")
+        self.assertEqual(self.calls, [])
+
+    def test_bytes_become_a_percentage_between_the_bounds_with_the_time_left(self):
+        p = self.reporter()
+        p.measure(1000, "Moving", lo=10, hi=100)
+        self.assertEqual(self.calls, [["show", "--now", "10", "Moving"]])
+        self.now = 2
+        p.add(100)
+        self.assertEqual(self.calls[-1], ["show", "--now", "19", "Moving."])
+        self.now = 10
+        p.add(400)  # half done in 10 s: 10 s to go
+        self.assertEqual(self.calls[-1], ["show", "--now", "55", "Moving, less than a minute left."])
+        self.now = 1000
+        p.add(10_000)
+        self.assertEqual(self.calls[-1][2], "100")
+        p.done()
+        p.add(1)
+        self.assertEqual(len(self.calls), 4)
+
+    def test_at_most_one_report_a_second_while_measuring(self):
+        p = self.reporter()
+        p.measure(1000, "Moving")
+        for _ in range(5):
+            self.now += 0.3
+            p.add(1)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_a_report_is_skipped_while_the_one_before_still_runs(self):
+        p = self.reporter(running=True)
+        p.say(None, "Growing")
+        self.assertEqual(self.calls, [["show", "--now", "", "Growing"]])
+        self.now = 60
+        p.say(100, "Restarting")
+        self.assertEqual(len(self.calls), 1)
+
+    def test_a_missing_command_is_ignored(self):
+        os.environ[wd.PROGRESS_ENV] = "/nonexistent/progress-command"
+        self.addCleanup(os.environ.pop, wd.PROGRESS_ENV, None)
+        p = wd.Progress()
+        p.say(1, "Moving")
+        self.assertIsNone(p.child)
+
+    def test_time_left(self):
+        self.assertEqual(wd.time_left(59), "less than a minute left")
+        self.assertEqual(wd.time_left(61), "about 2 minutes left")
+        self.assertEqual(wd.time_left(3 * 3600 + 120), "about 3 h 2 min left")
+
+
 class SmallChecks(unittest.TestCase):
     def test_read_gpt_needs_sector_size(self):
         orig = wd.run

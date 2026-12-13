@@ -861,7 +861,7 @@ class ProgressReports(unittest.TestCase):
     def test_bytes_become_a_percentage_between_the_bounds_with_the_time_left(self):
         p = self.reporter()
         p.measure(1000, "Moving", lo=10, hi=100)
-        self.assertEqual(self.calls, [["show", "--now", "10", "Moving"]])
+        self.assertEqual(self.calls, [["show", "--now", "10", "Moving."]])
         self.now = 2
         p.add(100)
         self.assertEqual(self.calls[-1], ["show", "--now", "19", "Moving."])

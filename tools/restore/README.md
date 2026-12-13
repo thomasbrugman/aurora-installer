@@ -32,7 +32,7 @@ One run, J700AP, system firmware 27.2, encrypted btrfs root, macOS removed befor
 
 - `apply 27.2.1` shrank the encrypted root online from 236.4 GB to 165.5 GB; scrub clean, and the next start unlocked it with the mapping at the new size.
 - The installation's own Recovery (one long hold, Options) opened Recovery Assistant with “Your Mac has no volumes to recover”: no Utilities menu, no Terminal, only Erase Mac. The recovery account was `finalized` and listed in Preboot's `AdminUserRecoveryInfo.plist`. Cause unknown. `apply` now names System Recovery when the disk has no macOS.
-- System Recovery (27.2) gave a Terminal without asking for a user. `restore.sh --check` passed there; the run created the 70.9 GB container in the planned gap and downloaded the package (resumed once).
+- System Recovery (27.2) gave a Terminal. `restore.sh --check` passed there; the run created the 70.9 GB container in the planned gap and downloaded the package (resumed once).
 - `installer -pkg … -target "/Volumes/macOS 27.2.1"` installed the app, then failed: the package's script copied the package to `/Volumes/macOS 27.2.1Applications/…` and filled Recovery's RAM disk. Finished by hand (stray folder removed, package moved in as `SharedSupport.dmg`); the script now does the same.
 - The script's own message for that failure stopped it with `LABEL?: unbound variable` (bash 3.2 and a curly quote after `$LABEL`); fixed.
 - Apple's installer app, started from Terminal, offered the recovery account as the owner of the new volume and took its password. macOS 27.2.1 installed and starts; it became the default startup disk. The Linux root still unlocks, scrub clean, every kept partition in place.

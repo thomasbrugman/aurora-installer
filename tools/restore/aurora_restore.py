@@ -932,10 +932,10 @@ else
         # Seen with 27.2.1 in System Recovery: the package installs the app, then its script
         # copies the package to "${{VOL}}Applications/..." (no slash), which is Recovery's RAM
         # disk and fills up. The app only lacks the package as SharedSupport.dmg: move it in.
-        app=$(ls -d "$VOL"/Applications/Install\ macOS*.app 2>/dev/null | head -n 1)
+        app=$(ls -d "$VOL"/Applications/Install\\ macOS*.app 2>/dev/null | head -n 1)
         [ -n "$app" ] || die "Apple's installer refused the package. Only $VOL was changed; to undo, delete “${{LABEL}}” in Disk Utility"
         say "Apple's package didn't finish; putting it into $app"
-        [ ! -d "${{VOL}}Applications" ] || rm -rf "${{VOL}}Applications"
+        [ ! -d "${{VOL}}Applications" ] || rm -rf "${{VOL:?}}Applications"
         mkdir -p "$app/Contents/SharedSupport"
         mv "$PKG" "$app/Contents/SharedSupport/SharedSupport.dmg"
     fi

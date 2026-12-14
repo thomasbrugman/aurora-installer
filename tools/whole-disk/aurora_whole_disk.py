@@ -43,6 +43,7 @@ import struct
 import subprocess
 import sys
 import time
+import types
 import uuid
 import zlib
 
@@ -1608,8 +1609,10 @@ def crypt_problem(root, crypt, part, hole):
 def frozen(root):
     """The file system at `root` frozen (FIFREEZE): all of it is on the disk
     and nothing more is written until it is thawed. Thaws on the way out,
-    also when SIGTERM ends the tool."""
+    also when SIGTERM ends the tool, unless the caller cleared `thaw` on the
+    object it was given (the root's table entry was switched)."""
     fd = os.open(root, os.O_RDONLY | os.O_CLOEXEC)
+    ice = types.SimpleNamespace(thaw=True)
 
     def stop(signum, frame):
         raise SystemExit(1)
@@ -1620,9 +1623,10 @@ def frozen(root):
         except OSError as e:
             raise Refusal(f"Couldn't freeze the root file system ({e}); nothing was changed.")
         try:
-            yield
+            yield ice
         finally:
-            thaw(fd)
+            if ice.thaw:
+                thaw(fd)
     finally:
         signal.signal(signal.SIGTERM, before)
         os.close(fd)
@@ -1710,17 +1714,25 @@ def crypt_move(a, disk, gpt, plan, crypt, note):
                               f"/ {dst_sum} / {again}); nothing was switched.")
             after = gpt_edit(disk, gpt, [("move", old["uuid"], new["start"]),
                                          ("extend", old["uuid"], old["end"])])
-        test_stop("table-root")
-        moved = next(p for p in after["parts"] if p["uuid"] == old["uuid"])
-        if (moved["start"], moved["start"] + moved["size"]) != (new["start"], old["end"]):
-            raise Refusal("The partition table didn't come out as planned; stop and check "
-                          f"`sfdisk -l {disk}`.")
-        note("moved-root", rootSha256=dst_sum, rootCopied=need)
-        print(f"Moved the encrypted root to byte {new['start']} (sha256 {dst_sum}). Restarting "
-              "so it is opened from there; the file system grows after that.", flush=True)
-        PROGRESS.say(100, "Restarting to finish.", hold=3)
-        if not testing:
-            restart_now()
+            ice.thaw = testing
+        # From the table write on, the root must not be thawed and the only
+        # way out is a restart, whatever fails or ends the tool.
+        try:
+            test_stop("table-root")
+            moved = next(p for p in after["parts"] if p["uuid"] == old["uuid"])
+            if (moved["start"], moved["start"] + moved["size"]) != (new["start"], old["end"]):
+                raise Refusal("The partition table didn't come out as planned; stop and check "
+                              f"`sfdisk -l {disk}`.")
+            note("moved-root", rootSha256=dst_sum, rootCopied=need)
+            print(f"Moved the encrypted root to byte {new['start']} (sha256 {dst_sum}). "
+                  "Restarting so it is opened from there; the file system grows after that.",
+                  flush=True)
+            PROGRESS.say(100, "Restarting to finish.", hold=3)
+        finally:
+            if not testing:
+                if sys.exc_info()[1] is not None:
+                    print(f"aurora-whole-disk: {sys.exc_info()[1]}", file=sys.stderr, flush=True)
+                restart_now()
     return 3
 
 
@@ -2259,7 +2271,11 @@ def cmd_claim(a):
 def cmd_thaw(a):
     """Thaws the root if a `move` that was killed left it frozen. When the
     kill came after the table switch, the kernel still has the root at the
-    old place: then it restarts instead, as the move would have."""
+    old place: then it restarts instead, as the move would have. As the
+    move unit's ExecStopPost it has nothing to do after a move that ended by
+    itself (systemd's SERVICE_RESULT=success): that one thawed the root."""
+    if os.environ.get("SERVICE_RESULT") == "success":
+        return 0
     try:
         chosen = read_chosen(a.chosen)
         disk = a.disk or disk_of(chosen["esp"])

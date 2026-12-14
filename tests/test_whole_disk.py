@@ -1192,5 +1192,45 @@ class EncryptedRoot(unittest.TestCase):
             wd.MOVED = saved
 
 
+class FrozenRoot(unittest.TestCase):
+    """The freeze around an encrypted root's move, with the ioctls recorded
+    instead of made."""
+
+    def setUp(self):
+        from unittest import mock
+        self.calls = []
+        p = mock.patch.object(wd.fcntl, "ioctl", lambda fd, op, arg: self.calls.append(op))
+        p.start()
+        self.addCleanup(p.stop)
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+
+    def test_thaws_on_the_way_out(self):
+        with self.assertRaises(RuntimeError):
+            with wd.frozen(self.dir):
+                raise RuntimeError("x")
+        self.assertEqual(self.calls, [wd.FIFREEZE, wd.FITHAW])
+
+    def test_stays_frozen_once_the_table_was_switched(self):
+        with self.assertRaises(SystemExit):
+            with wd.frozen(self.dir) as ice:
+                ice.thaw = False
+                os.kill(os.getpid(), signal.SIGTERM)
+        self.assertEqual(self.calls, [wd.FIFREEZE])
+
+    def test_thaw_has_nothing_to_do_after_a_move_that_ended_by_itself(self):
+        from unittest import mock
+        a = types.SimpleNamespace(root=self.dir, chosen=os.path.join(self.dir, "none"), disk=None)
+        with mock.patch.dict(os.environ, {"SERVICE_RESULT": "success"}), \
+                mock.patch.object(wd, "read_chosen", side_effect=AssertionError("looked")):
+            self.assertEqual(wd.cmd_thaw(a), 0)
+        self.assertEqual(self.calls, [])
+        with mock.patch.dict(os.environ, {"SERVICE_RESULT": "signal"}), \
+                mock.patch.object(wd, "read_chosen", side_effect=wd.Refusal("no chosen")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(wd.cmd_thaw(a), 0)
+        self.assertEqual(self.calls, [wd.FITHAW])
+
+
 if __name__ == "__main__":
     unittest.main()

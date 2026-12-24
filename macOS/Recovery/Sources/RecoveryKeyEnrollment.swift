@@ -44,6 +44,42 @@ enum RecoveryKeyEnrollment {
     MacOSRemoval.hasRecoveryKey(usersPlist: usersPlist)
   }
 
+  /// Extracts the generated key from `fdesetup -outputplist` output. The tool
+  /// can print status lines before the plist, so the property list is read
+  /// directly when possible and otherwise sliced from `<plist` to `</plist>`.
+  /// A dictionary's generated key entry wins; any other string value must have
+  /// the exact recovery-key format. The key is never logged.
+  static func key(fromFdesetupOutput data: Data) -> String? {
+    func find(_ value: Any) -> String? {
+      if let text = value as? String { return format(text) }
+      if let dictionary = value as? [String: Any] {
+        for name in ["RecoveryKey", "PersonalRecoveryKey"] {
+          if let text = dictionary[name] as? String, let key = format(text) { return key }
+        }
+        for entry in dictionary.values {
+          if let key = find(entry) { return key }
+        }
+      } else if let array = value as? [Any] {
+        for entry in array {
+          if let key = find(entry) { return key }
+        }
+      }
+      return nil
+    }
+    if let value = try? PropertyListSerialization.propertyList(from: data, format: nil),
+      let key = find(value)
+    {
+      return key
+    }
+    guard let text = String(data: data, encoding: .utf8),
+      let start = text.range(of: "<plist"),
+      let end = text.range(of: "</plist>", range: start.lowerBound..<text.endIndex),
+      let plist = String(text[start.lowerBound..<end.upperBound]).data(using: .utf8),
+      let value = try? PropertyListSerialization.propertyList(from: plist, format: nil)
+    else { return nil }
+    return find(value)
+  }
+
   /// What the owner is told once a key exists. The key is shown once and is
   /// never stored by the installer or Recovery.
   static func message(key: String, owner: String) -> String {

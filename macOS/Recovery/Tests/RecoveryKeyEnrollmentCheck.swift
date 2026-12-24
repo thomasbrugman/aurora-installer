@@ -41,6 +41,26 @@ import Foundation
       precondition(RecoveryKeyEnrollment.alreadyEnrolled(usersPlist: users), kind)
     }
 
+    let output =
+      "fdesetup: status lines before the plist\n"
+      + "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+      + "<plist version=\"1.0\"><dict><key>RecoveryKey</key>"
+      + "<string>abcd-efgh-ijkl-mnop-qrst-uvwx</string></dict></plist>\n"
+    precondition(RecoveryKeyEnrollment.key(fromFdesetupOutput: Data(output.utf8)) == canonical)
+    let otherKeyOutput =
+      "<plist version=\"1.0\"><dict><key>Change</key>"
+      + "<string>ABCD-EFGH-IJKL-MNOP-QRST-UVWX</string></dict></plist>"
+    precondition(
+      RecoveryKeyEnrollment.key(fromFdesetupOutput: Data(otherKeyOutput.utf8)) == canonical)
+    precondition(
+      RecoveryKeyEnrollment.key(
+        fromFdesetupOutput: Data(
+          "<plist><dict><key>RecoveryKey</key><string>bad</string></dict></plist>".utf8))
+        == nil)
+    let binary = try! PropertyListSerialization.data(
+      fromPropertyList: ["RecoveryKey": "ABCDEFGHIJKLMNOPQRSTUVWX"], format: .binary, options: 0)
+    precondition(RecoveryKeyEnrollment.key(fromFdesetupOutput: binary) == canonical)
+
     let message = RecoveryKeyEnrollment.message(key: canonical, owner: "aurora")
     precondition(message.contains(canonical))
     precondition(message.contains("aurora"))

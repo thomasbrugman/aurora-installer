@@ -35,10 +35,18 @@ extension RecoveryActions {
           "This installation’s Data volume couldn’t be identified safely. No recovery key was created."
       )
     }
+    guard !password.isEmpty else {
+      throw RecoveryFailure(
+        message: "Enter the recovery account’s password to create a recovery key.")
+    }
     var buffer = [CChar](repeating: 0, count: 128)
-    let status = buffer.withUnsafeMutableBufferPointer { storage in
+    let status: Int32 = buffer.withUnsafeMutableBufferPointer { storage in
       device.withCString { name in
-        aurora_apfs_generate_personal_recovery_key(name, storage.baseAddress, storage.count)
+        password.withUnsafeBytes { secret in
+          aurora_apfs_generate_personal_recovery_key(
+            name, secret.bindMemory(to: UInt8.self).baseAddress, secret.count,
+            storage.baseAddress, storage.count)
+        }
       }
     }
     let raw =

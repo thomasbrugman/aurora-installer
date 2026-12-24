@@ -456,9 +456,16 @@ import Foundation
           ]
         ])
     }
-    refused("no FileVault recovery key") {
+    do {
       try MacOSRemoval.requireRecoveryReady(
         readyStub, owner: "aurora-owner", generatedUID: ownerGUID, usersPlist: ownerOnlyUsers)
+      fatalError("missing recovery key must be refused")
+    } catch let error as MacOSRemovalRefusal {
+      precondition(error.message.contains("no FileVault recovery key"))
+      precondition(error.message.contains("aura create-recovery-key"))
+      precondition(error.message.contains("macOS was not removed"))
+    } catch {
+      fatalError("unexpected refusal: \(error)")
     }
 
     // An interrupted removal resumes only on an exact match.

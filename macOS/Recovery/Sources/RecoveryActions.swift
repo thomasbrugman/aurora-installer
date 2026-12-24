@@ -1182,9 +1182,13 @@ extension RecoveryActions {
       print("Aura \(arguments[0]) \(arguments[1]) for the next boot.")
     case ["remove-macos"], ["remove-macos", "--dry-run"]:
       try removeMacOS(dryRun: arguments.count == 2)
+    case ["create-recovery-key"], ["create-recovery-key", "--dry-run"]:
+      try createRecoveryKey(dryRun: arguments.count == 2)
     default:
       throw RecoveryFailure(
-        message: "Usage: aura [recover | debug on/off | proxy on/off | remove-macos [--dry-run]]")
+        message:
+          "Usage: aura [recover | create-recovery-key [--dry-run] | debug on/off | proxy on/off | remove-macos [--dry-run]]"
+      )
     }
   }
   static func installCommand() throws {

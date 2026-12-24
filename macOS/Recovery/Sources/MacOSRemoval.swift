@@ -294,7 +294,7 @@ enum MacOSRemoval {
     guard hasRecoveryKey(usersPlist: usersPlist) else {
       throw MacOSRemovalRefusal(
         message:
-          "This installation’s startup container has no FileVault recovery key (Personal Recovery Key) on its Data volume. Without one, macOS Recovery Assistant can reject the standalone startup container with “Your Mac has no volumes to recover” (leaving only Erase Mac), locking out Recovery and future startup security changes. macOS was not removed."
+          "This installation’s startup container has no FileVault recovery key (Personal Recovery Key) on its Data volume. Without one, macOS Recovery Assistant can reject the standalone startup container with “Your Mac has no volumes to recover” (leaving only Erase Mac), locking out Recovery and future startup security changes. Run `aura create-recovery-key` in this Recovery (or Utilities → Create Recovery Key…) first. macOS was not removed."
       )
     }
   }

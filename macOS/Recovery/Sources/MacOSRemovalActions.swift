@@ -233,10 +233,10 @@ extension RecoveryActions {
       "That isn’t \(record.username)’s password. macOS was not removed.")
   }
 
-  private static func readLineTrimmed() -> String {
+  static func readLineTrimmed() -> String {
     (readLine(strippingNewline: true) ?? "").trimmingCharacters(in: .whitespaces)
   }
-  private static func readSecret(_ prompt: String) -> Data {
+  static func readSecret(_ prompt: String) -> Data {
     let size = 1024
     var buffer = [CChar](repeating: 0, count: size)
     defer { buffer.withUnsafeMutableBytes { aurora_account_wipe($0.baseAddress, $0.count) } }

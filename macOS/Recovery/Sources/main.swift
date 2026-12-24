@@ -722,6 +722,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     flow.openAccountSetup = { [weak self] in self?.model.showRecoveryAccountSetup() }
     return flow
   }()
+  private let recoveryKey = RecoveryKeyFlow()
 
   func applicationDidBecomeActive(_ notification: Notification) {
     model.returnedFromStartupDisk()
@@ -828,8 +829,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       withTitle: "Create Recovery Account…", action: #selector(createRecoveryAccount(_:)),
       keyEquivalent: "")
     account.target = self
-    // Only this installation's Recovery offers removing macOS.
+    // Only this installation's Recovery offers removing macOS and its key.
     if model.recoveryInterface && (RecoveryActions.inRecovery || RecoveryActions.isPreview) {
+      let key = utilities.addItem(
+        withTitle: "Create Recovery Key…", action: #selector(createRecoveryKey(_:)),
+        keyEquivalent: "")
+      key.target = self
       utilities.addItem(.separator())
       let removal = utilities.addItem(
         withTitle: "Remove macOS…", action: #selector(removeMacOS(_:)), keyEquivalent: "")
@@ -916,9 +921,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   @objc private func removeMacOS(_ sender: Any?) { macOSRemoval.start() }
 
+  @objc private func createRecoveryKey(_ sender: Any?) { recoveryKey.start() }
+
   @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
     if item.action == #selector(removeMacOS(_:)) {
       return !macOSRemoval.running && model.stage1Update == nil && model.stage != .installing
+        && !model.creatingAccount && !model.restartingCompletedSetup
+        && !model.restartingWithoutAccount && !model.preparingTools && !model.checkingAccount
+    }
+    if item.action == #selector(createRecoveryKey(_:)) {
+      return !recoveryKey.running && model.stage1Update == nil && model.stage != .installing
         && !model.creatingAccount && !model.restartingCompletedSetup
         && !model.restartingWithoutAccount && !model.preparingTools && !model.checkingAccount
     }

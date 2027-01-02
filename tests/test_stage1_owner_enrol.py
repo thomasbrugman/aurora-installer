@@ -552,6 +552,15 @@ class JobPersistenceTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), b"prior job")
         self.assertEqual(list(self.directory.iterdir()), [self.path])
 
+    def test_cleanup_failure_preserves_write_error(self):
+        with (
+            patch.object(os, "fsync", side_effect=OSError("storage full")),
+            patch.object(os, "unlink", side_effect=OSError("cleanup failed")),
+        ):
+            with self.assertRaisesRegex(AO.OwnerError, "Cannot save.*storage full"):
+                self.publish()
+        self.assertEqual(self.path.read_bytes(), b"prior job")
+
     def test_directory_sync_failure_stops_after_rename(self):
         def sync(fd):
             if stat.S_ISDIR(os.fstat(fd).st_mode):
@@ -889,7 +898,7 @@ class RecoveryEnrolSecurityTests(unittest.TestCase):
                         "--volume", str(h["vol"]), "--object", str(h["stage1"]),
                     ]
                     if raw:
-                        command += ["--owner", "alice", "--compress", "--raw"]
+                        command += ["--owner", "alice", "--group", VGID_J413, "--compress", "--raw"]
                     else:
                         command += ["--esp-job", str(h["job"])]
                     result = subprocess.run(
@@ -901,6 +910,92 @@ class RecoveryEnrolSecurityTests(unittest.TestCase):
                     compression = "" if raw else " --compress"
                     expected = f'configure-boot -c {h["stage1"]}{mode} -v {h["vol"]}{compression}'
                     self.assertEqual(line[line.index("configure-boot"):], expected)
+
+    def test_refuses_a_run_that_does_not_name_the_volume_group(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            h = self._make_harness(tmp, expected_pass="secret", expected_user="alice")
+            cred = tmp / "cred"
+            cred.write_text("alice\nsecret\n")
+            cred.chmod(0o600)
+
+            def run(*extra):
+                return subprocess.run(
+                    ["sh", str(ENROL_SCRIPT), "--owner", "alice", "--bputil", "-nc",
+                     "--volume", str(h["vol"]), "--object", str(h["stage1"]),
+                     "--lab-autofill", "--cred", str(cred), *extra],
+                    env=h["env"], capture_output=True, text=True,
+                    stdin=subprocess.DEVNULL, timeout=30,
+                )
+
+            for extra in ([], ["--group", ""], ["--dry-run"]):
+                with self.subTest(extra=extra):
+                    r = run(*extra)
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertIn("missing --group or --esp-job", r.stderr)
+                    self.assertNotIn("configure-boot", r.stdout)
+                    # Neither Apple tool may have been asked to change anything.
+                    self.assertEqual(list(h["audit"].iterdir()), [])
+
+            # Another system's group is still refused, the right one enrolls.
+            r = run("--group", "11111111-2222-3333-4444-555555555555")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("does not match expected group", r.stderr)
+            self.assertEqual(list(h["audit"].iterdir()), [])
+            r = run("--group", VGID_J413.lower())
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertTrue((h["audit"] / "kmutil-1.json").exists())
+
+    def _refused_by_group_lookup(self, lookup, message):
+        """Run with the right --group while diskutil behaves like `lookup`."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            h = self._make_harness(tmp, expected_pass="secret", expected_user="alice")
+            cred = tmp / "cred"
+            cred.write_text("alice\nsecret\n")
+            cred.chmod(0o600)
+            (tmp / "bin" / "diskutil").write_text("#!/bin/sh\n" + lookup)
+            for extra in ([], ["--dry-run"]):
+                with self.subTest(extra=extra):
+                    r = subprocess.run(
+                        ["sh", str(ENROL_SCRIPT), "--owner", "alice", "--bputil", "-nc",
+                         "--volume", str(h["vol"]), "--object", str(h["stage1"]),
+                         "--group", VGID_J413,
+                         "--lab-autofill", "--cred", str(cred), *extra],
+                        env=h["env"], capture_output=True, text=True,
+                        stdin=subprocess.DEVNULL, timeout=30,
+                    )
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertIn(message, r.stderr)
+                    self.assertNotIn("configure-boot", r.stdout)
+                    # Neither Apple tool may have been asked to change anything.
+                    self.assertEqual(list(h["audit"].iterdir()), [])
+
+    def test_refuses_when_the_volume_group_lookup_fails(self):
+        # The group it printed before failing is the right one, and still no proof.
+        self._refused_by_group_lookup(
+            f"echo '   APFS Volume Group:         {VGID_J413}'\nexit 1\n",
+            "diskutil could not read",
+        )
+
+    def test_refuses_an_ambiguous_volume_group(self):
+        line = "echo '   APFS Volume Group:         {}'\n"
+        right = line.format(VGID_J413)
+        for name, second in (
+            ("another group", "11111111-2222-3333-4444-555555555555"),
+            ("the same group", VGID_J413),
+            ("an empty group", ""),
+        ):
+            with self.subTest(second=name):
+                self._refused_by_group_lookup(
+                    right + line.format(second), "exactly one APFS Volume Group")
+        for name, value in (
+            ("all zeros", "00000000-0000-0000-0000-000000000000"),
+            ("malformed", VGID_J413 + "0"),
+        ):
+            with self.subTest(only=name):
+                self._refused_by_group_lookup(
+                    line.format(value), "invalid APFS Volume Group")
 
     def test_compressed_job_refuses_a_raw_plan(self):
         import hashlib
@@ -1716,6 +1811,42 @@ class Stage1JobCompressionTests(unittest.TestCase):
                 self.assertEqual(events, ["flush", "readback"])
                 with AO.stage1_job_writer_lock(esp):
                     self.assertTrue(AO.read_stage1_job(job)["compress"])
+
+    def test_rename_error_leaves_publication_uncertain(self):
+        import errno
+
+        replace = os.replace
+        _, obj, sha = self.FIXTURES[0]
+        for writer, publish, refusal in self._writers():
+            for prior in (False, True):
+                for applied in (False, True):
+                    with (
+                        self.subTest(writer=writer, prior=prior, applied=applied),
+                        tempfile.TemporaryDirectory() as td,
+                    ):
+                        esp = Path(td) / "esp"
+                        job = esp / "stage1-job.json"
+                        if prior:
+                            publish(esp, obj, sha, False)
+                            before = job.read_bytes()
+
+                        def fail_rename(*args, **kwargs):
+                            if applied:
+                                replace(*args, **kwargs)
+                            raise OSError(errno.EIO, "rename I/O error")
+
+                        with patch.object(os, "replace", fail_rename):
+                            with self.assertRaises(refusal) as ctx:
+                                publish(esp, obj, sha, True)
+                        self.assertIn("rename I/O error", str(ctx.exception))
+                        self.assertIn("Stay in Linux and check the EFI partition", str(ctx.exception))
+                        self.assertEqual(list(esp.iterdir()), [job] if prior or applied else [])
+                        if applied:
+                            self.assertTrue(AO.read_stage1_job(job)["compress"])
+                        elif prior:
+                            self.assertEqual(job.read_bytes(), before)
+                        with AO.stage1_job_writer_lock(esp):
+                            pass
 
     def test_lock_is_released_after_a_failed_publication(self):
         import errno

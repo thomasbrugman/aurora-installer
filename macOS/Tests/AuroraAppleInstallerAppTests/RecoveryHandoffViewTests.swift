@@ -1,9 +1,29 @@
 #if os(macOS)
+  import AppKit
+  import CoreImage
   import XCTest
   @testable import AuroraAppleInstallerApp
 
   @MainActor
   final class RecoveryHandoffViewTests: XCTestCase {
+    func testGuideQRCodeEncodesAndDecodesRecoveryGuideURL() throws {
+      let url = RecoveryHandoffView.Copy.guideURL
+      XCTAssertEqual(url.absoluteString, "https://aurorasilicon.org/docs/recovery/")
+      let image = try XCTUnwrap(RecoveryGuideQRCode.image(for: url))
+      XCTAssertGreaterThanOrEqual(image.size.width, 200)
+      XCTAssertEqual(image.size.width, image.size.height)
+
+      let cgImage = try XCTUnwrap(image.cgImage(forProposedRect: nil, context: nil, hints: nil))
+      let ciImage = CIImage(cgImage: cgImage)
+      let detector = try XCTUnwrap(
+        CIDetector(
+          ofType: CIDetectorTypeQRCode, context: nil,
+          options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]))
+      let decoded = detector.features(in: ciImage)
+        .compactMap { ($0 as? CIQRCodeFeature)?.messageString }
+      XCTAssertEqual(decoded, [url.absoluteString])
+    }
+
     func testDeclinedShutdownIsAnInstructionWithOneLinePerIdea() {
       let lines = RecoveryHandoffView.declinedShutdownNote.split(separator: "\n")
       XCTAssertEqual(lines.count, 2)
@@ -16,6 +36,26 @@
       XCTAssertTrue(note.contains("don’t reinstall"))
       XCTAssertTrue(note.contains("Hold the power button"))
       XCTAssertTrue(note.contains("Startup Options"))
+    }
+
+    func testTouchIDGuideUsesThePhysicalKeyInStepTwo() {
+      let steps = RecoveryHandoffView.Copy.steps(pick: "Aurora", guide: .proTouchID)
+      XCTAssertTrue(steps[1].contains("hold the Touch ID key"))
+      XCTAssertTrue(steps[1].contains("Loading startup options"))
+      XCTAssertEqual(PowerButtonArt.asset(for: .proTouchID)?.resource, "MacBookProPowerButton")
+      XCTAssertEqual(PowerButtonArt.asset(for: .notebook), PowerButtonArt.notebook)
+    }
+
+    func testTouchIDArtworkMatchesTheSizeUsedToPositionTheHalo() throws {
+      let asset = try XCTUnwrap(PowerButtonArt.asset(for: .proTouchID))
+      let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+      let data = try Data(
+        contentsOf: root.appendingPathComponent("Design/Assets/\(asset.resource).png"))
+      let bitmap = try XCTUnwrap(NSBitmapImageRep(data: data))
+      XCTAssertEqual(bitmap.pixelsWide, Int(asset.pixelSize.width))
+      XCTAssertEqual(bitmap.pixelsHigh, Int(asset.pixelSize.height))
+      XCTAssertTrue(bitmap.hasAlpha)
     }
 
     func testTheDialogSaysWhatAShortPressDoes() {

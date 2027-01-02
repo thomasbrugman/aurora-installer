@@ -115,7 +115,8 @@ class NoSpace(Refused):
     """The ESP lacks the free space a change needs; nothing was changed."""
 
     def __init__(self, need):
-        super().__init__(f"not enough free space on the ESP: {need >> 20} MiB needed")
+        mib = (need + (1 << 20) - 1) >> 20
+        super().__init__(f"the ESP needs {need:,} bytes of free space ({mib} MiB rounded up)")
         self.need = need
 
 
@@ -1067,11 +1068,23 @@ def leftovers(esp):
     ) if os.path.lexists(p)]
 
 
+def allocated_size(path):
+    """Space removing an ESP staging file or directory would return."""
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode):
+        return 0
+    # Linux reports st_blocks in 512-byte units, including the clusters
+    # occupied by the directory itself and the last partial file cluster.
+    size = info.st_blocks * 512
+    if stat.S_ISDIR(info.st_mode):
+        size += sum(allocated_size(child) for child in path.iterdir())
+    return size
+
+
 def free_space(esp):
     """Free bytes on the ESP, counting the space leftovers hold."""
     st = os.statvfs(esp)
-    return st.f_bavail * st.f_frsize + sum(
-        tree_size(p) for p in leftovers(esp) if not p.is_symlink())
+    return st.f_bavail * st.f_frsize + sum(allocated_size(p) for p in leftovers(esp))
 
 
 def require_space(esp, need):
@@ -1694,6 +1707,15 @@ def update(esp, macos=None, board=None, dry_run=False, backup_root=None,
             for prefix, tree in trees.items():
                 if raw_tree(new_fw, prefix) != tree_digest(tree):
                     raise Refused("the rebuilt all_firmware does not hold exactly the macOS tree")
+        if not dry_run:
+            # The drivers that are up now must be up after the change.
+            probe = probe or radio_probe
+            optional = [x for part in parts for x in part.probes if x not in part.always]
+            text = (log_text if log_text is not None else kernel_log()) if optional else ""
+            required = sorted({x for part in parts for x in part.always}
+                              | {x for x in optional if probe(x, text)})
+        require_space(esp, tree_size(staged) + (0 if raw_same else new_fw.stat().st_size)
+                      + (4 << 20))
         out("Check passed: the rebuilt vendorfw keeps every other file by path, hash and mode "
             "and holds exactly the converted set.")
         if dry_run:
@@ -1702,14 +1724,6 @@ def update(esp, macos=None, board=None, dry_run=False, backup_root=None,
                 + "vendorfw/. Nothing was changed.")
             return "dry-run"
 
-        # The drivers that are up now must be up after the change.
-        probe = probe or radio_probe
-        optional = [x for part in parts for x in part.probes if x not in part.always]
-        text = (log_text if log_text is not None else kernel_log()) if optional else ""
-        required = sorted({x for part in parts for x in part.always}
-                          | {x for x in optional if probe(x, text)})
-        require_space(esp, tree_size(staged) + (0 if raw_same else new_fw.stat().st_size)
-                      + (4 << 20))
         os.makedirs(backup_root, mode=0o700, exist_ok=True)
         backup = pathlib.Path(tempfile.mkdtemp(
             prefix=time.strftime(BACKUP_PREFIX + "%Y%m%d-%H%M%S-"), dir=backup_root))

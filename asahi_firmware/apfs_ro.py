@@ -34,14 +34,17 @@ decoded here; LZFSE frames go through liblzfse.
     apfs_ro.py copy DEV PATH DEST [--volume ...]   (a directory tree, or a file)
 """
 import argparse
+import array
 import ctypes
 import ctypes.util
 import functools
+import itertools
 import os
 import stat
 import struct
 import sys
 import uuid
+import weakref
 import zlib
 
 ROLE_SYSTEM, ROLE_DATA = 1, 0x40
@@ -142,17 +145,52 @@ class _Budget:
         self.left -= 1
 
 
+_FLETCHER_TYPECODE = "I" if array.array("I").itemsize == 4 else "L"
+_FLETCHER_CHUNK_WORDS = 4096
+
+
 def fletcher64(block):
-    s1 = s2 = 0
-    for (w,) in struct.iter_unpack("<I", block[8:]):
-        s1 = (s1 + w) % 0xFFFFFFFF
-        s2 = (s2 + s1) % 0xFFFFFFFF
+    body = memoryview(block)[8:]
+    if len(body) % 4:
+        raise struct.error("fletcher64 requires a multiple of 4 bytes")
+    words = array.array(_FLETCHER_TYPECODE)
+    words.frombytes(body)
+    if sys.byteorder != "little":
+        words.byteswap()
+    n = len(words)
+    if n <= _FLETCHER_CHUNK_WORDS:
+        s1 = sum(words) % 0xFFFFFFFF
+        s2 = sum(itertools.accumulate(words)) % 0xFFFFFFFF
+    else:
+        s1 = s2 = 0
+        for i in range(0, n, _FLETCHER_CHUNK_WORDS):
+            chunk = words[i:i + _FLETCHER_CHUNK_WORDS]
+            s2 = (s2 + len(chunk) * s1 + sum(itertools.accumulate(chunk))) % 0xFFFFFFFF
+            s1 = (s1 + sum(chunk)) % 0xFFFFFFFF
     c1 = 0xFFFFFFFF - ((s1 + s2) % 0xFFFFFFFF)
     c2 = 0xFFFFFFFF - ((s1 + c1) % 0xFFFFFFFF)
     return (c2 << 32) | c1
 
 
 _lzfse = None
+_libcompression = None
+
+
+def _darwin_libcompression():
+    global _libcompression
+    if _libcompression is None:
+        lib = ctypes.CDLL("/usr/lib/libcompression.dylib")
+        lib.compression_decode_buffer.restype = ctypes.c_size_t
+        lib.compression_decode_buffer.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.c_char_p,
+            ctypes.c_size_t,
+            ctypes.c_void_p,
+            ctypes.c_int,
+        ]
+        _libcompression = lib
+    return _libcompression
 
 
 def lzfse():
@@ -178,11 +216,9 @@ def lzfse():
 def lzfse_decode(data, size):
     data = bytes(data)  # ctypes takes bytes, not a bytearray or memoryview
     if sys.platform == "darwin":  # development hosts: the system's libcompression
-        lib = ctypes.CDLL("/usr/lib/libcompression.dylib")
-        lib.compression_decode_buffer.restype = ctypes.c_size_t
+        lib = _darwin_libcompression()
         out = ctypes.create_string_buffer(size + 1)
-        n = lib.compression_decode_buffer(out, ctypes.c_size_t(size + 1), data, ctypes.c_size_t(len(data)),
-                                          None, ctypes.c_int(0x801))
+        n = lib.compression_decode_buffer(out, size + 1, data, len(data), None, 0x801)
         if n != size:
             raise ApfsError(f"lzfse: {n} bytes decoded, {size} expected")
         return out.raw[:size]
@@ -271,6 +307,19 @@ def lzvn_decode(src, size):
     return out
 
 
+class _FileSource:
+    """Own the file backing a path reader for as long as it is referenced."""
+
+    def __init__(self, path):
+        # Accept paths only, not caller-owned descriptor integers. Python's
+        # binary files are read-only here and non-inheritable.
+        self.file = open(os.fspath(path), "rb", buffering=0)
+        weakref.finalize(self, self.file.close)
+
+    def pread(self, n, offset):
+        return os.pread(self.file.fileno(), n, offset)
+
+
 class Device:
     """A block device or image, opened O_RDONLY, or any object with
     pread(n, offset) (aea_ro.Archive: an IPSW's decoded root image)."""
@@ -279,8 +328,7 @@ class Device:
         if hasattr(path, "pread"):
             self.src = path
         else:
-            fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
-            self.src = type("_Fd", (), {"pread": staticmethod(lambda n, off: os.pread(fd, n, off))})
+            self.src = _FileSource(path)
         self.bs = 4096
 
     def read(self, paddr, n=1):

@@ -358,6 +358,7 @@ class UpdateTest(Case):
                 self.update(esp, self.macos(wifi_tree("new")))
         # The estimate is the size of the current package at least.
         self.assertGreaterEqual(refused.exception.need, awf.tree_size(esp / "vendorfw"))
+        self.assertIn(f"{refused.exception.need:,} bytes", str(refused.exception))
         self.assertEqual(awf.tree_hashes(esp), before)
         self.assertFalse(self.backups.exists())
 
@@ -1208,6 +1209,24 @@ class MainTest(Case):
         self.assertTrue(reads, "a state without a tool digest skipped the check")
         self.assertEqual(awf.read_state().get("tool"), awf.tool_digest())
 
+    def test_check_requires_the_same_staging_space_as_update(self):
+        before = awf.tree_hashes(self.esp)
+        used = awf.tree_size(self.esp)
+        # The early vendorfw estimate fits. The rebuilt files and the
+        # 4 MiB reserve together do not.
+        with Disk(self.esp, used + (4 << 20)).patch():
+            with self.assertRaises(awf.NoSpace) as refused:
+                self.update(self.esp, self.mac)
+        exact = refused.exception.need
+        self.assertGreater(exact, 4 << 20)
+        with Disk(self.esp, used + exact - 1).patch():
+            self.assertEqual(self.run_main("check"), 1)
+        with Disk(self.esp, used + exact).patch():
+            self.assertEqual(self.run_main("check"), 0)
+        self.assertEqual(awf.tree_hashes(self.esp), before)
+        self.assertFalse(self.backups.exists())
+        self.assertFalse(self.state.exists())
+
     def test_a_refusal_is_remembered_until_its_inputs_change(self):
         full = types.SimpleNamespace(f_bavail=0, f_frsize=4096)
         with mock.patch.object(awf.os, "statvfs", return_value=full):
@@ -1252,6 +1271,35 @@ class MainTest(Case):
         self.assertIsNone(awf.read_state().get("refused"))
         self.assertEqual(self.run_main("boot"), 0)
         self.assertEqual(awf.read_state()["result"], "updated")
+
+    def test_stale_allocations_count_for_check_and_boot(self):
+        exact = max(needs(lambda: self.update(self.esp, self.mac, dry_run=True)))
+        vendor = self.esp / "vendorfw.new"
+        vendor.mkdir()
+        (vendor / "manifest.txt").write_bytes(b"x")
+        raw = self.esp / "asahi" / "all_firmware.tar.gz.new"
+        raw.write_bytes(b"x")
+        original = awf.tree_hashes(self.esp)
+        # One 4 KiB FAT cluster per file and one for the directory.
+        cluster = 4096
+        required = (exact + cluster - 1) // cluster
+        refused = awf.refusal(awf.NoSpace(exact), self.mac, self.esp)
+        lstat = pathlib.Path.lstat
+
+        def allocated(path):
+            info = lstat(path)
+            if path in (vendor, vendor / "manifest.txt", raw):
+                return types.SimpleNamespace(st_mode=info.st_mode, st_blocks=cluster // 512)
+            return info
+
+        for short in (True, False):
+            disk = types.SimpleNamespace(f_bavail=required - 3 - short, f_frsize=cluster)
+            with mock.patch.object(awf.os, "statvfs", return_value=disk), \
+                    mock.patch.object(pathlib.Path, "lstat", allocated):
+                self.assertEqual(awf.refusal_stands(refused, KEY, self.esp), short)
+                self.assertEqual(self.run_main("check"), int(short))
+            self.assertEqual(awf.tree_hashes(self.esp), original)
+            self.assertFalse(self.backups.exists())
 
     def test_a_stale_copy_does_not_latch_a_lack_of_space(self):
         ref = make_esp(self.root / "ref", wifi_tree("old"))

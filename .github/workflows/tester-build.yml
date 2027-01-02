@@ -1,0 +1,93 @@
+name: Build ad hoc tester package
+
+# Builds the documented local developer package (macOS/Packaging/README.md) from
+# a fixed upstream commit, for volunteers testing on spare Macs. The app is ad
+# hoc signed and the package is unsigned: no Apple signing secret is used and
+# nothing is published. Runs only when started by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      source-revision:
+        description: Full aurora-silicon/aurora-installer commit to build
+        default: 0df20d712719fb6a1f9234bd72c870dd908dab97
+        required: true
+      profiles-revision:
+        description: Full aurora-silicon/aurora-distributions commit with the signed catalogs
+        default: 95ba1360abaecab2d4eed52d7df211b146f541b0
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+      AURORA_DEVELOPER_BUILD: '1'
+      AURORA_ENABLE_OMARCHY: '0'
+      SOURCE_REVISION: ${{ inputs.source-revision }}
+      PROFILES_REVISION: ${{ inputs.profiles-revision }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Require full commit hashes
+        run: |
+          set -euo pipefail
+          [[ $SOURCE_REVISION =~ ^[0-9a-f]{40}$ ]]
+          [[ $PROFILES_REVISION =~ ^[0-9a-f]{40}$ ]]
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: aurora-silicon/aurora-installer
+          ref: ${{ inputs.source-revision }}
+          path: installer
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: aurora-silicon/aurora-distributions
+          ref: ${{ inputs.profiles-revision }}
+          path: delivery
+          sparse-checkout: site/installer/Profiles
+          persist-credentials: false
+      - name: Check the recovery account command and the removal switches
+        working-directory: installer
+        run: |
+          set -euo pipefail
+          grep -Fq 'case ["finish-recovery-account"]:' macOS/Recovery/Sources/RecoveryActions.swift
+          grep -Fxq '  public static let isEnabled = false' macOS/Sources/AuroraAppleInstaller/MacOSRemovalFeature.swift
+          grep -Fxq 'REMOVE_MACOS_ENABLED = False' tools/whole-disk/aurora_whole_disk.py
+      - name: Install build tools
+        run: |
+          set -euo pipefail
+          [[ -x /opt/homebrew/bin/bash ]] || brew install bash
+          [[ -x /opt/homebrew/opt/openssl@3/bin/openssl ]] || brew install openssl@3
+          echo /opt/homebrew/bin >> "$GITHUB_PATH"
+          echo /opt/homebrew/opt/openssl@3/bin >> "$GITHUB_PATH"
+      - name: Build the app and package
+        working-directory: installer/macOS
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/tester"
+          name="Aurora-Installer-Test-${SOURCE_REVISION:0:8}.pkg"
+          mkdir "$out"
+          python3 scripts/prepare-distribution-release.py \
+            --profiles "$GITHUB_WORKSPACE/delivery/site/installer/Profiles" \
+            --output "$RUNNER_TEMP/release-inputs" --sealed
+          bash Packaging/build-app.sh "$RUNNER_TEMP/release-inputs" "$RUNNER_TEMP/app"
+          bash Packaging/build-developer-pkg.sh "$RUNNER_TEMP/app/Aurora Installer.app" "$out/$name"
+          cd "$out"
+          shasum -a 256 "$name" > SHA256SUMS
+          {
+            echo "Installer source: aurora-silicon/aurora-installer@$SOURCE_REVISION"
+            echo "Signed catalogs: aurora-silicon/aurora-distributions@$PROFILES_REVISION"
+            echo "Ad hoc signed app in an unsigned package. For testing on spare Macs only."
+            cat SHA256SUMS
+          } | tee BUILD.txt "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: aurora-installer-test-package
+          path: ${{ runner.temp }}/tester/
+          if-no-files-found: error
+          retention-days: 14

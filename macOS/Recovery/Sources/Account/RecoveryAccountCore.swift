@@ -523,6 +523,9 @@ public enum RecoveryAccountInstaller {
     }
     try validatePassword(password)
     let ctx = try context(target, writable: true)
+    // #423 (off by default): a Data volume encrypted on an earlier pass is
+    // unlocked through its Disk crypto user so this pass can continue.
+    try DataVolumeFileVault.unlockIfNeeded(target, password: password)
     var record: RecoveryAccountRecord
     if let saved = try inspect(target) {
       guard saved.username == username else {
@@ -535,6 +538,11 @@ public enum RecoveryAccountInstaller {
         throw AccountSetupFailure(
           "This installation already has APFS users and needs an existing-account recovery flow.")
       }
+      // #423 (off by default): with no APFS user yet and macOS still present,
+      // enable FileVault on the Data volume with the Disk crypto user before the
+      // Open Directory account is created, so the recovery owner later adopts an
+      // already-encrypted volume. See macOS/docs/data-volume-filevault.md.
+      try DataVolumeFileVault.ensureEncrypted(target, password: password)
       let base = ctx.data.appendingPathComponent("private/var/db/dslocal")
       if FileManager.default.fileExists(atPath: base.path) {
         guard try FileManager.default.contentsOfDirectory(atPath: base.path).isEmpty else {
@@ -773,6 +781,9 @@ public enum RecoveryAccountInstaller {
   {
     try validatePassword(password)
     let ctx = try context(target, writable: true)
+    // #423 (off by default): unlock a Data volume encrypted on an earlier pass
+    // through its Disk crypto user before finalizing the account.
+    try DataVolumeFileVault.unlockIfNeeded(target, password: password)
     try resumeFinalization(ctx, target: target)
     guard var record = try inspect(target) else {
       throw AccountSetupFailure("Create the recovery account before authorizing it.")
